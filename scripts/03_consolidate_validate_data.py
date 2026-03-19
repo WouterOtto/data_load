@@ -212,11 +212,15 @@ def _cached_trading_days(exchange: str, start_str: str, end_str: str) -> FrozenS
             'NASDAQ': 'NASDAQ',
             'LSE':    'LSE',
             'XETRA':  'XETR',
-            'PA':     'Euronext',
-            'AS':     'Euronext',
+            'PA':     'XPAR', #'Euronext',
+            'AS':     'XAMS', #'Euronext',
         }
-        cal_name = _MCAL_NAMES.get(exchange, 'NYSE')
-        cal      = mcal.get_calendar(cal_name)
+        cal_name = _MCAL_NAMES.get(exchange)
+        if cal_name is None:
+            # Unknown exchange → fall back to Mon-Fri business days
+            idx = pd.bdate_range(start=start_str, end=end_str)
+            return frozenset(d.date() for d in idx)
+        cal = mcal.get_calendar(cal_name)
         schedule = cal.schedule(start_date=start_str, end_date=end_str)
         idx      = mcal.date_range(schedule, frequency='1D')
         return frozenset(d.date() for d in idx)
@@ -340,13 +344,19 @@ class DataValidator:
 
         if len(extreme) > 0:
             max_jump = abs(extreme).max()
+            # Jumps above 200% in a single day are almost certainly an
+            # unadjusted reverse split not yet present in corporate actions data.
+            # Treat as ERROR so the symbol is blocked from the universe entirely.
+            # Jumps between 25-200% are suspicious but may be valid (e.g. M&A);
+            # retain as WARNING so they are flagged but not excluded.
+            severity = 'ERROR' if max_jump > 2.0 else 'WARNING'
             return ValidationResult(
                 passed=False,
                 message=(
-                    f"Price jumps >25%: {len(extreme)} days "
-                    f"(max: {max_jump:.1%})"
+                    f"Price jumps >{self.thresholds['PRICE_JUMP_THRESHOLD']:.0%}: "
+                    f"{len(extreme)} days (max: {max_jump:.1%})"
                 ),
-                severity='WARNING',
+                severity=severity,
                 value=max_jump,
                 threshold=self.thresholds['PRICE_JUMP_THRESHOLD']
             )
